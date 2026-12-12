@@ -217,6 +217,83 @@ describe('YtDlpAdapter', () => {
       );
     });
 
+    describe('SerpBase fallback (SERPBASE_API_KEY)', () => {
+      const VIDEO_ID = 'jNQXAC9IVRw';
+      const YT_URL = `https://youtu.be/${VIDEO_ID}`;
+      const realFetch = globalThis.fetch;
+
+      const envelope = {
+        status: 0,
+        request_id: 'r-abc',
+        credits_charged: 2,
+        transcript: [{ text: 'fallback line', start_seconds: 2, duration_seconds: 1 }],
+      };
+
+      const stubFetch = (body: unknown): RequestInit[] => {
+        const calls: RequestInit[] = [];
+        globalThis.fetch = vi.fn((_url: string, init: RequestInit) => {
+          calls.push(init);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.resolve(body),
+          });
+        }) as unknown as typeof fetch;
+        return calls;
+      };
+
+      /** yt-dlp exists but YouTube refuses the caption fetch (the VPS case). */
+      const refuseCaptions = (): void => {
+        execHandler = (_cmd, args) => {
+          if (args.includes('--version')) return ok();
+          throw Object.assign(new Error('Command failed'), {
+            stderr: 'ERROR: Sign in to confirm you are not a bot\n',
+          });
+        };
+      };
+
+      afterEach(() => {
+        globalThis.fetch = realFetch;
+      });
+
+      it('retries the failed fetch through the endpoint', async () => {
+        vi.stubEnv('SERPBASE_API_KEY', 'test-key');
+        refuseCaptions();
+        const calls = stubFetch(envelope);
+
+        const transcript = await adapter.getTranscript(YT_URL);
+        expect(transcript).toEqual([{ time: '0:02', endTime: '0:03', text: 'fallback line' }]);
+        expect(calls).toHaveLength(1);
+        expect(JSON.parse(String(calls[0].body))).toEqual({ id: VIDEO_ID });
+      });
+
+      it('stays out of the way when the captions came back normally', async () => {
+        vi.stubEnv('SERPBASE_API_KEY', 'test-key');
+        execHandler = (_cmd, args) => {
+          if (args.includes('--version')) return ok();
+          if (args.includes('--skip-download')) {
+            const outBase = args[args.indexOf('-o') + 1];
+            writeFileSync(`${outBase}.en.vtt`, UPLOADED_VTT);
+            return ok();
+          }
+          throw new Error('unexpected');
+        };
+        const calls = stubFetch(envelope);
+
+        const transcript = await adapter.getTranscript(YT_URL);
+        expect(transcript.map((e) => e.text)).toEqual(['Hello world', 'Second line']);
+        expect(calls).toHaveLength(0);
+      });
+
+      it('surfaces an endpoint error instead of degrading to an empty transcript', async () => {
+        vi.stubEnv('SERPBASE_API_KEY', 'bad-key');
+        refuseCaptions();
+        stubFetch({ status: 1001, error: 'invalid API key', request_id: 'r-bad' });
+
+        await expect(adapter.getTranscript(YT_URL)).rejects.toThrow(/status 1001, invalid API key/);
+      });
+    });
+
     it('prefers the WHISPER_LANGUAGE subtitle when multiple are on disk', async () => {
       vi.stubEnv('WHISPER_LANGUAGE', 'pt');
       let subLangs = '';

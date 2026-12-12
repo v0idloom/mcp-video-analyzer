@@ -8,6 +8,7 @@ import type {
   IVideoComment,
   IVideoMetadata,
 } from '../types.js';
+import { serpbaseTranscriptFallback } from '../utils/serpbase-transcripts.js';
 import { cleanupTempDir, createTempDir } from '../utils/temp-files.js';
 import { detectPlatform } from '../utils/url-detector.js';
 import { parseVtt } from '../utils/vtt-parser.js';
@@ -118,8 +119,24 @@ export class YtDlpAdapter implements IVideoAdapter {
    * pipeline then downloads the video and runs Whisper. A failed fetch throws,
    * so callers surface it as a "Failed to fetch transcript" warning instead of
    * mislabeling the video as captionless.
+   *
+   * A failed fetch — including "yt-dlp isn't installed at all" — is retried
+   * once through SerpBase's `/youtube/transcripts` endpoint when
+   * `SERPBASE_API_KEY` is set. Nothing changes without the key.
    */
   async getTranscript(url: string): Promise<ITranscriptEntry[]> {
+    try {
+      return await this.getNativeTranscript(url);
+    } catch (error: unknown) {
+      const viaSerpBase = await serpbaseTranscriptFallback(url, {
+        language: process.env.WHISPER_LANGUAGE,
+      });
+      if (viaSerpBase === null) throw error;
+      return viaSerpBase;
+    }
+  }
+
+  private async getNativeTranscript(url: string): Promise<ITranscriptEntry[]> {
     const ytDlp = await findYtDlp();
     if (!ytDlp) throw new Error(YTDLP_MISSING);
 

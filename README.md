@@ -354,6 +354,31 @@ Single-video pages on major platforms route through [yt-dlp](https://github.com/
 
 > Browser cookie extraction requires the browser to be **closed** on Windows (the cookie database is locked while it runs). If that's inconvenient, export a `cookies.txt` once (e.g. with a "Get cookies.txt" browser extension) and point `YTDLP_COOKIES` at it. Private/age-restricted videos without valid cookies don't crash the tool — the yt-dlp `ERROR:` line surfaces in `warnings[]`.
 
+### SerpBase transcripts (optional, when yt-dlp can't fetch captions)
+
+YouTube captions are the part that fails most on a VPS or CI machine: yt-dlp gets "Sign in to confirm you're not a bot" from a datacenter IP, or it simply isn't installed on the machine running the MCP server. With `SERPBASE_API_KEY` set, that failed caption fetch is retried once through [SerpBase](https://serpbase.dev)'s `POST https://api.serpbase.dev/youtube/transcripts` endpoint, which returns the same timestamped captions as JSON (2 credits per transcript; a failed request isn't charged).
+
+Fully opt-in and non-breaking:
+
+- **Unset key** → nothing changes, the yt-dlp error surfaces in `warnings[]` exactly as before.
+- **Key set** → only *failed* fetches are retried. A video yt-dlp reports as captionless still goes to the Whisper chain, so no credits are spent re-asking a question already answered. If SerpBase also answers "no captions", you get an empty transcript instead of a warning.
+- **Errors aren't hidden**: a bad key, an empty balance or an unreachable endpoint raises with the API's `status` and `request_id`, so the warning says what to fix rather than turning into a silent empty transcript.
+- `WHISPER_LANGUAGE` is forwarded as the caption language; a language the endpoint doesn't carry is retried once without it.
+
+```json
+{
+  "mcpServers": {
+    "video": {
+      "command": "npx",
+      "args": ["-y", "mcp-video-analyzer"],
+      "env": { "SERPBASE_API_KEY": "your-serpbase-key" }
+    }
+  }
+}
+```
+
+Get a key at [serpbase.dev/api-keys](https://serpbase.dev/api-keys) — a new account starts with 500 free credits, no card. The fallback covers YouTube only; other platforms keep using yt-dlp.
+
 ### TwelveLabs Pegasus (optional)
 
 Set the `TWELVELABS_API_KEY` environment variable to analyze direct video URLs with [TwelveLabs](https://twelvelabs.io) **Pegasus**. Pegasus analyzes the video server-side (visuals **and** its own audio) and returns an **AI-generated, timestamped transcript** plus an AI summary as text — capabilities the `DirectAdapter` can't provide (a raw `.mp4` URL has no transcript or summary on its own), and with **no Whisper key required**.
